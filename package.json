@@ -1,0 +1,34 @@
+{
+    "name": "@jahnchock/math-to-latex",
+    "version": "1.0.0",
+    "type": "module",
+    "description": "A simple library to convert math expressions to LaTeX and render them using KaTeX.",
+    "main": "src/index.js",
+    "scripts": {
+        "test": "echo \"Error: no test specified\" && exit 1"
+    },
+    "keywords": [
+        "math",
+        "latex",
+        "katex",
+        "renderer"
+    ],
+    "author": "Pushing Cee",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/pushingcee/math-to-latex.git"
+    },
+    "files": [
+        "src",
+        "package.json",
+        "README.md",
+        "LICENSE"
+    ],
+    "dependencies": {
+        "katex": "^0.16.22"
+    },
+    "peerDependencies": {
+        "katex": "^0.16.22"
+    }
+}
