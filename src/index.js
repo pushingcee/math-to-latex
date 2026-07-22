@@ -204,8 +204,14 @@ export class MathRenderer {
             let lastIndex = 0;
             let hasMath = false;
 
-            // Create a combined regex to find all math expressions
-            const combinedRegex = /(\d+)\s+(\d+)\/(\d+)|(\d+)\/(\d+)|(\([^)]+\))\^(\d+)|([a-zA-Z0-9]+)\^(\d+)/g;
+            // Create a combined regex to find all math expressions.
+            // The fraction alternative matches any single alphanumeric
+            // token on each side (not just digits) so an algebraic
+            // fraction like "x/2" or "2/x" gets \frac{}{}'d the same way
+            // "3/4" does — previously only digit/digit fractions matched,
+            // so a variable numerator/denominator fell through as plain,
+            // unrendered text.
+            const combinedRegex = /(\d+)\s+(\d+)\/(\d+)|([a-zA-Z0-9]+)\/([a-zA-Z0-9]+)|(\([^)]+\))\^(\d+)|([a-zA-Z0-9]+)\^(\d+)/g;
 
             let match;
             while ((match = combinedRegex.exec(text)) !== null) {
@@ -225,7 +231,7 @@ export class MathRenderer {
                     // Mixed number: 2 1/4
                     latexExpr = `${match[1]}\\frac{${match[2]}}{${match[3]}}`;
                 } else if (match[4] && match[5]) {
-                    // Simple fraction: 3/4
+                    // Fraction, either side numeric or a single variable/term: 3/4, x/2, 2/x
                     latexExpr = `\\frac{${match[4]}}{${match[5]}}`;
                 } else if (match[6] && match[7]) {
                     // Power with parentheses: (x+1)^2
