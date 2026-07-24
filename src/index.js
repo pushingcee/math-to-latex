@@ -36,18 +36,68 @@ class MathParser {
                     num += text[i];
                     i++;
                 }
+
+                // Bulgarian/European decimal notation uses a comma
+                // directly after the whole part, e.g. "3,2" for 3.2.
+                // Render as "3{,}2" so KaTeX doesn't add the extra space
+                // it normally puts after a comma.
+                if (text[i] === ',' && /\d/.test(text[i + 1] || '')) {
+                    let frac = '';
+                    i++;
+                    while (i < text.length && /\d/.test(text[i])) {
+                        frac += text[i];
+                        i++;
+                    }
+                    tokens.push({ type: 'NUMBER', value: `${num}{,}${frac}` });
+                    continue;
+                }
+
+                // Look ahead for a mixed number: a whole part followed by
+                // whitespace then "numerator/denominator" with no space
+                // around the slash, e.g. "5 1/4" or "1 7/9". The
+                // whitespace requirement keeps plain fractions like "5/4"
+                // (no space before the digits) from being misread as one.
+                let j = i;
+                while (j < text.length && /[ \t]/.test(text[j])) {
+                    j++;
+                }
+                if (j > i && j < text.length && /\d/.test(text[j])) {
+                    let k = j;
+                    while (k < text.length && /\d/.test(text[k])) k++;
+                    if (text[k] === '/' && /\d/.test(text[k + 1] || '')) {
+                        let m = k + 1;
+                        while (m < text.length && /\d/.test(text[m])) m++;
+                        tokens.push({
+                            type: 'MIXED',
+                            whole: num,
+                            num: text.slice(j, k),
+                            denom: text.slice(k + 1, m)
+                        });
+                        i = m;
+                        continue;
+                    }
+                }
+
                 tokens.push({ type: 'NUMBER', value: num });
                 continue;
             }
 
-            if (['+', '-', '*', '.', '/', '^', '(', ')'].includes(char)) {
+            // Middle dot (·) is the common notation for multiplication in
+            // these problems; treat it the same as '.'
+            if (char === '·') {
+                tokens.push({ type: 'OPERATOR', value: '.' });
+                i++;
+                continue;
+            }
+
+            if (['+', '-', '*', '.', '/', '^', '(', ')', '|'].includes(char)) {
                 tokens.push({ type: 'OPERATOR', value: char });
                 i++;
                 continue;
             }
 
             // Handle unexpected characters by treating them as text/unknown
-            // For now, we'll just skip or error? 
+            // For now, we'll just skip or error?
             // Let's treat them as single char tokens to be safe
             tokens.push({ type: 'UNKNOWN', value: char });
             i++;
@@ -84,45 +134,70 @@ class MathParser {
         return left;
     }
 
-    // Level 1: ., /
+    // Level 1: ., *  (multiplication)
     parseTerm() {
-        let left = this.parseFactor();
+        let left = this.parseDivision();
 
-        while (this.peek() && (this.peek().value === '.' || this.peek().value === '*' || this.peek().value === '/')) {
-            const op = this.consume().value;
-            const right = this.parseFactor();
-
-            if (op === '/') {
-                // Strip outer parentheses from numerator and denominator if present
-                const cleanLeft = left.startsWith('(') && left.endsWith(')') ? left.slice(1, -1) : left;
-                const cleanRight = right.startsWith('(') && right.endsWith(')') ? right.slice(1, -1) : right;
-                left = `\\frac{${cleanLeft}}{${cleanRight}}`;
-            } else if (op === '.') {
-                left = `${left} \\cdot ${right}`;
-            } else if (op === '*') {
-                left = `${left} \\cdot ${right}`;
-            }
+        while (this.peek() && (this.peek().value === '.' || this.peek().value === '*')) {
+            this.consume();
+            const right = this.parseDivision();
+            left = `${left} \\cdot ${right}`;
         }
 
         return left;
     }
 
-    // Level 2: ^
-    parseFactor() {
+    // Level 2: /  (written fractions bind tighter than multiplication, so
+    // "A · 4/9 · B" reads as A · (4/9) · B rather than (A · 4)/9 · B)
+    parseDivision() {
+        let left = this.parseUnary();
+
+        while (this.peek() && this.peek().value === '/') {
+            this.consume();
+            const right = this.parseUnary();
+
+            // Pull a leading minus sign out of the numerator so we get
+            // -\frac{5}{4} (the conventional form) instead of
+            // \frac{-5}{4}.
+            let negative = false;
+            let cleanLeft = left;
+            if (cleanLeft.startsWith('-')) {
+                negative = true;
+                cleanLeft = cleanLeft.slice(1);
+            }
+            cleanLeft = this.stripOuterParens(cleanLeft);
+            const cleanRight = this.stripOuterParens(right);
+            left = `${negative ? '-' : ''}\\frac{${cleanLeft}}{${cleanRight}}`;
+        }
+
+        return left;
+    }
+
+    // Level 3: unary +, - (e.g. -5/4, -(2 + 3))
+    parseUnary() {
+        if (this.peek() && (this.peek().value === '-' || this.peek().value === '+')) {
+            const op = this.consume().value;
+            const operand = this.parseUnary();
+            return op === '-' ? `-${operand}` : operand;
+        }
+
+        return this.parsePower();
+    }
+
+    // Level 3: ^
+    parsePower() {
         let left = this.parseBase();
 
         if (this.peek() && this.peek().value === '^') {
             this.consume();
-            const right = this.parseFactor(); // Right associative for powers? Or parseBase?
-            // Usually powers are right associative: 2^3^4 = 2^(3^4). 
-            // But let's stick to simple recursion for now.
+            const right = this.parseUnary(); // Right associative, allows e.g. x^-2
             left = `${left}^{${right}}`;
         }
 
         return left;
     }
 
-    // Level 3: Numbers, Parentheses
+    // Level 4: Numbers, mixed numbers, parentheses, absolute value bars
     parseBase() {
         const token = this.peek();
 
@@ -135,6 +210,11 @@ class MathParser {
             return token.value;
         }
 
+        if (token.type === 'MIXED') {
+            this.consume();
+            return `${token.whole}\\frac{${token.num}}{${token.denom}}`;
+        }
+
         if (token.value === '(') {
             this.consume();
             const expr = this.parseExpression();
@@ -142,16 +222,43 @@ class MathParser {
                 throw new Error('Expected closing parenthesis');
             }
             this.consume();
-
-            // Check if we should strip outer parentheses for cleaner fractions
-            // This is a simple heuristic: if the expression inside is "safe" or if we are just wrapping it.
-            // But for now, let's just return it with parens.
-            // Actually, for the specific case of (A) / (B), we might want to strip them in parseTerm.
-            // But let's return them here to be safe.
             return `(${expr})`;
         }
 
+        if (token.value === '|') {
+            this.consume();
+            const expr = this.parseExpression();
+            if (!this.peek() || this.peek().value !== '|') {
+                throw new Error('Expected closing |');
+            }
+            this.consume();
+            return `\\left|${expr}\\right|`;
+        }
+
         throw new Error(`Unexpected token: ${token.value}`);
+    }
+
+    // Strips one or more layers of outer parentheses, but only when the
+    // opening paren actually matches the closing one at the end of the
+    // string (so "(a) + (b)" is left alone, unlike "((a) + (b))").
+    stripOuterParens(s) {
+        while (s.startsWith('(') && s.endsWith(')')) {
+            let depth = 0;
+            let wrapsWholeString = true;
+            for (let idx = 0; idx < s.length; idx++) {
+                if (s[idx] === '(') depth++;
+                else if (s[idx] === ')') {
+                    depth--;
+                    if (depth === 0 && idx !== s.length - 1) {
+                        wrapsWholeString = false;
+                        break;
+                    }
+                }
+            }
+            if (!wrapsWholeString) break;
+            s = s.slice(1, -1);
+        }
+        return s;
     }
 }
 
