@@ -273,16 +273,14 @@ export class MathRenderer {
             return text;
         }
 
-        // Try to parse the entire text as a single math expression first
+        // Try to parse the entire text as a single math expression first.
+        // This is the fast path for calls that pass just a formula, with
+        // no surrounding prose (e.g. the README examples).
         try {
-            // Quick check: does it look like math?
-            // Must contain at least one operator or be a number?
-            // The user's examples are pure math strings.
             if (/[\d+\-*/^().]/.test(text)) {
                 const parser = new MathParser(text);
                 const latex = parser.parse();
 
-                // If we successfully parsed the whole string, render it
                 return katex.renderToString(latex, {
                     throwOnError: false,
                     displayMode: false,
@@ -291,10 +289,78 @@ export class MathRenderer {
                 });
             }
         } catch (e) {
-            // If parsing fails, fall back to the old segment-based approach
-            // This ensures we don't break mixed text like "The answer is 1/2"
-            // although the parser might fail on "The answer is".
-            console.log('MathParser failed, falling back to regex:', e.message);
+            // Whole-text parse failed — likely because the string is a
+            // math problem statement with prose around the formula (e.g.
+            // Cyrillic text followed by an expression), which the
+            // MathParser can't tokenize as a single expression. Fall
+            // through to the run-extraction pass below.
+        }
+
+        // Locate contiguous "math-only" runs within the text — digits,
+        // operators (including · and |), and the interior whitespace/comma
+        // that a mixed number ("5 1/4") or decimal ("3,2") needs — and
+        // parse each one with the full MathParser. This lets a complete
+        // expression embedded in a sentence, like
+        // "... m =(9^2· 8^10· (-6))/(2^7· (-2)^31 )", render as one
+        // coherent formula instead of being shredded into isolated
+        // fragments by the legacy per-pattern regex below. Prose outside
+        // the run(s) is left untouched (and still gets a legacy pass, so
+        // variable-based fragments like "x/2" in surrounding text still
+        // render).
+        const runRegex = /[0-9+\-*.·/^()|](?:[0-9+\-*.·/^()| \t,]*[0-9+\-*.·/^()|])?/g;
+        let match;
+        let hasFormulaRun = false;
+        const pieces = [];
+        let lastIndex = 0;
+
+        while ((match = runRegex.exec(text)) !== null) {
+            const raw = match[0];
+            // Require both a digit and an operator/bar so a lone number
+            // in prose (a problem number, a year) isn't treated as math.
+            if (!/\d/.test(raw) || !/[+\-*.·/^()|]/.test(raw)) {
+                continue;
+            }
+
+            let rendered = null;
+            try {
+                const parser = new MathParser(raw);
+                const latex = parser.parse();
+                rendered = katex.renderToString(latex, {
+                    throwOnError: false,
+                    displayMode: false,
+                    output: 'html',
+                    strict: false
+                });
+            } catch (e) {
+                rendered = null;
+            }
+
+            if (rendered) {
+                hasFormulaRun = true;
+                pieces.push({ type: 'text', content: text.slice(lastIndex, match.index) });
+                pieces.push({ type: 'html', content: rendered });
+                lastIndex = match.index + raw.length;
+            }
+        }
+
+        if (hasFormulaRun) {
+            pieces.push({ type: 'text', content: text.slice(lastIndex) });
+            return pieces
+                .map(piece => piece.type === 'html' ? piece.content : this.renderLegacy(piece.content))
+                .join('');
+        }
+
+        return this.renderLegacy(text);
+    }
+
+    // Legacy segment-based renderer: finds isolated digit/digit fractions,
+    // mixed numbers, and alpha^num / alpha/num patterns via regex. Kept as
+    // the fallback for variable-based expressions (e.g. "x/2", "x^2") that
+    // the token-based MathParser doesn't handle (it has no concept of
+    // variables), and for text the run-extraction pass above didn't touch.
+    static renderLegacy(text) {
+        if (!text) {
+            return text;
         }
 
         try {
