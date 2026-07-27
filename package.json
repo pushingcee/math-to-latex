@@ -1,11 +1,11 @@
 {
     "name": "@jahnchock/math-to-latex",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "type": "module",
     "description": "A simple library to convert math expressions to LaTeX and render them using KaTeX.",
     "main": "src/index.js",
     "scripts": {
-        "test": "echo \"Error: no test specified\" && exit 1"
+        "test": "node --test"
     },
     "keywords": [
         "math",

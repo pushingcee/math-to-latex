@@ -11,7 +11,7 @@ import katex from 'katex';
 /**
  * Parser for converting math expressions to LaTeX
  */
-class MathParser {
+export class MathParser {
     constructor(text) {
         this.text = text;
         this.pos = 0;
@@ -90,9 +90,23 @@ class MathParser {
                 continue;
             }
 
-            if (['+', '-', '*', '.', '/', '^', '(', ')', '|'].includes(char)) {
+            if (['+', '-', '*', '.', '/', '^', '(', ')', '|', '='].includes(char)) {
                 tokens.push({ type: 'OPERATOR', value: char });
                 i++;
+                continue;
+            }
+
+            // Algebraic variables (x, y, AB, ...). Runs of letters become
+            // a single token so multi-letter labels stay together; actual
+            // multiplication between separate variables/numbers is still
+            // handled by the implicit-multiplication logic in parseTerm.
+            if (/[a-zA-Z]/.test(char)) {
+                let name = '';
+                while (i < text.length && /[a-zA-Z]/.test(text[i])) {
+                    name += text[i];
+                    i++;
+                }
+                tokens.push({ type: 'VARIABLE', value: name });
                 continue;
             }
 
@@ -114,7 +128,19 @@ class MathParser {
     }
 
     parse() {
-        const result = this.parseExpression();
+        let result = this.parseExpression();
+
+        // A bare expression is the common case, but a full equation
+        // ("x^2/3 = 5") should render as one coherent formula too,
+        // instead of failing whole-text parsing (since '=' isn't part of
+        // any expression grammar level) and falling back to the legacy
+        // per-pattern regex for the entire string.
+        while (this.peek() && this.peek().value === '=') {
+            this.consume();
+            const rhs = this.parseExpression();
+            result = `${result} = ${rhs}`;
+        }
+
         if (this.tokenIndex < this.tokens.length) {
             throw new Error('Unexpected content after expression');
         }
@@ -134,17 +160,55 @@ class MathParser {
         return left;
     }
 
-    // Level 1: ., *  (multiplication)
+    // Level 1: ., *  (explicit multiplication) — also covers implicit
+    // multiplication by juxtaposition ("3x", "2(x+1)", "(x-1)(x+1)"),
+    // which is the conventional reading whenever two "base" values sit
+    // directly next to each other with no operator between them. The one
+    // case deliberately excluded is a bare number directly followed by
+    // another bare number ("3 4") — that's almost always a typo, not
+    // "3 * 4", so it's left to throw and fall back to the legacy
+    // renderer rather than silently guessing.
     parseTerm() {
         let left = this.parseDivision();
 
-        while (this.peek() && (this.peek().value === '.' || this.peek().value === '*')) {
-            this.consume();
+        while (this.peek() && (this.peek().value === '.' || this.peek().value === '*' || this.canImplicitlyMultiply())) {
+            const explicitOp = this.peek().value === '.' || this.peek().value === '*';
+            if (explicitOp) {
+                this.consume();
+            }
             const right = this.parseDivision();
-            left = `${left} \\cdot ${right}`;
+            left = explicitOp ? `${left} \\cdot ${right}` : `${left}${right}`;
         }
 
         return left;
+    }
+
+    canImplicitlyMultiply() {
+        const next = this.peek();
+        if (!next) {
+            return false;
+        }
+
+        // '|' is deliberately excluded: a bare '|' token can't be told
+        // apart from an opening vs. a closing absolute-value bar without
+        // real backtracking, and getting that wrong (e.g. "3|x-1|"
+        // misreading the closing bar as a new opening one) crashes the
+        // parser instead of degrading gracefully. Juxtaposition right
+        // before/after bars is rare enough in practice to just fall back
+        // to the legacy renderer instead.
+        const nextStartsBase =
+            next.type === 'NUMBER' ||
+            next.type === 'MIXED' ||
+            next.type === 'VARIABLE' ||
+            next.value === '(';
+        if (!nextStartsBase) {
+            return false;
+        }
+
+        const prev = this.tokens[this.tokenIndex - 1];
+        const prevIsBareNumber = !!prev && (prev.type === 'NUMBER' || prev.type === 'MIXED');
+        const nextIsBareNumber = next.type === 'NUMBER' || next.type === 'MIXED';
+        return !(prevIsBareNumber && nextIsBareNumber);
     }
 
     // Level 2: /  (written fractions bind tighter than multiplication, so
@@ -213,6 +277,11 @@ class MathParser {
         if (token.type === 'MIXED') {
             this.consume();
             return `${token.whole}\\frac{${token.num}}{${token.denom}}`;
+        }
+
+        if (token.type === 'VARIABLE') {
+            this.consume();
+            return token.value;
         }
 
         if (token.value === '(') {
@@ -297,17 +366,16 @@ export class MathRenderer {
         }
 
         // Locate contiguous "math-only" runs within the text — digits,
-        // operators (including · and |), and the interior whitespace/comma
-        // that a mixed number ("5 1/4") or decimal ("3,2") needs — and
-        // parse each one with the full MathParser. This lets a complete
-        // expression embedded in a sentence, like
-        // "... m =(9^2· 8^10· (-6))/(2^7· (-2)^31 )", render as one
-        // coherent formula instead of being shredded into isolated
-        // fragments by the legacy per-pattern regex below. Prose outside
-        // the run(s) is left untouched (and still gets a legacy pass, so
-        // variable-based fragments like "x/2" in surrounding text still
-        // render).
-        const runRegex = /[0-9+\-*.·/^()|](?:[0-9+\-*.·/^()| \t,]*[0-9+\-*.·/^()|])?/g;
+        // letters (variables), operators (including · and | and =), and
+        // the interior whitespace/comma that a mixed number ("5 1/4") or
+        // decimal ("3,2") needs — and parse each one with the full
+        // MathParser. This lets a complete expression embedded in a
+        // sentence, like "... m =(9^2· 8^10· (-6))/(2^7· (-2)^31 )" or
+        // "нека x^2/3 = 5", render as one coherent formula instead of
+        // being shredded into isolated fragments by the legacy
+        // per-pattern regex below. Prose outside the run(s) is left
+        // untouched (and still gets a legacy pass).
+        const runRegex = /[0-9a-zA-Z+\-*.·/^()|=](?:[0-9a-zA-Z+\-*.·/^()| \t,=]*[0-9a-zA-Z+\-*.·/^()|=])?/g;
         let match;
         let hasFormulaRun = false;
         const pieces = [];
@@ -316,8 +384,9 @@ export class MathRenderer {
         while ((match = runRegex.exec(text)) !== null) {
             const raw = match[0];
             // Require both a digit and an operator/bar so a lone number
-            // in prose (a problem number, a year) isn't treated as math.
-            if (!/\d/.test(raw) || !/[+\-*.·/^()|]/.test(raw)) {
+            // or word in prose (a problem number, a year, a point label
+            // like "A") isn't treated as math.
+            if (!/\d/.test(raw) || !/[+\-*.·/^()|=]/.test(raw)) {
                 continue;
             }
 
